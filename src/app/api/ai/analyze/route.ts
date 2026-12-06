@@ -73,7 +73,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     scenarioId: parsed.data.scenarioId,
     overrides: {
       demandMultiplier: parsed.data.demandMultiplier,
+      supplierLeadTimeExtraDays: parsed.data.leadTimeExtraDays,
       approvedTransferIds: parsed.data.approvedTransferIds,
+      rejectedTransferIds: parsed.data.rejectedTransferIds,
     },
   });
 

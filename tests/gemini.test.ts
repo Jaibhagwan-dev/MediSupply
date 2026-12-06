@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { requestAiAnalysis } from "@/lib/services/aiClient";
 import {
   analyzeSupplyWithGemini,
   type GeminiClientAdapter,
@@ -9,6 +10,7 @@ const originalEnv = { ...process.env };
 
 afterEach(() => {
   process.env = { ...originalEnv };
+  vi.restoreAllMocks();
 });
 
 describe("Gemini AI Service", () => {
@@ -165,5 +167,34 @@ describe("Gemini AI Service", () => {
     });
     expect(errRes.source).toBe("deterministic-fallback");
     expect(errRes.fallbackReason).toContain("unavailable");
+  });
+
+  it("validates API response shape and handles network errors in requestAiAnalysis", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ unexpected: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockRejectedValueOnce(new Error("Connection dropped"));
+
+    const invalidShape = await requestAiAnalysis({
+      scenarioId: "normal",
+      focus: "executive-summary",
+    });
+    expect(invalidShape).toEqual({
+      ok: false,
+      error: "Received unexpected response format from AI endpoint.",
+    });
+
+    const netFailure = await requestAiAnalysis({
+      scenarioId: "normal",
+      focus: "executive-summary",
+    });
+    expect(netFailure).toEqual({
+      ok: false,
+      error: "Network error while requesting AI analysis.",
+    });
   });
 });

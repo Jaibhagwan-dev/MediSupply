@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { AiStatusBadge } from "@/components/shared/AiStatusBadge";
 import { RiskBadge } from "@/components/shared/RiskBadge";
+import { requestAiAnalysis } from "@/lib/services/aiClient";
 import type { AiAnalysisResult } from "@/lib/services/gemini";
 import type { ScenarioId, SupplyIntelligenceSnapshot } from "@/types/supply";
 
@@ -19,6 +20,7 @@ interface RedistributionSectionProps {
   selectedFacilityId: string;
   scenarioId: ScenarioId;
   demandMultiplier: number;
+  leadTimeExtraDays?: number;
   approvedTransferIds: string[];
   rejectedTransferIds: string[];
   onApproveTransfer: (id: string) => void;
@@ -30,6 +32,7 @@ export function RedistributionSection({
   selectedFacilityId,
   scenarioId,
   demandMultiplier,
+  leadTimeExtraDays = 0,
   approvedTransferIds,
   rejectedTransferIds,
   onApproveTransfer,
@@ -54,39 +57,22 @@ export function RedistributionSection({
   async function handleExplainProposal(proposalId: string, medicineId: string) {
     setLoadingId(proposalId);
     setErrorById((prev) => ({ ...prev, [proposalId]: "" }));
-    try {
-      const response = await fetch("/api/ai/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          scenarioId,
-          focus: "redistribution",
-          proposalId,
-          medicineId,
-          demandMultiplier,
-          approvedTransferIds,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setErrorById((prev) => ({
-          ...prev,
-          [proposalId]: data.error ?? "Unable to generate AI rationale.",
-        }));
-        return;
-      }
-      setAiExplainByProposal((prev) => ({
-        ...prev,
-        [proposalId]: data as AiAnalysisResult,
-      }));
-    } catch {
-      setErrorById((prev) => ({
-        ...prev,
-        [proposalId]: "Network error while requesting proposal explanation.",
-      }));
-    } finally {
-      setLoadingId(null);
+    const outcome = await requestAiAnalysis({
+      scenarioId,
+      focus: "redistribution",
+      proposalId,
+      medicineId,
+      demandMultiplier,
+      leadTimeExtraDays,
+      approvedTransferIds,
+      rejectedTransferIds,
+    });
+    if (!outcome.ok) {
+      setErrorById((prev) => ({ ...prev, [proposalId]: outcome.error }));
+    } else {
+      setAiExplainByProposal((prev) => ({ ...prev, [proposalId]: outcome.data }));
     }
+    setLoadingId(null);
   }
 
   return (

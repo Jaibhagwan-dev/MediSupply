@@ -35,6 +35,8 @@ describe("MedSupply Dashboard UI & Accessibility", () => {
     expect(screen.getByText("Project MedSupply")).toBeInTheDocument();
     expect(screen.getByText(/Simulated Demo Data/i)).toBeInTheDocument();
     expect(screen.getByText("Predictive Stockout Forecast")).toBeInTheDocument();
+    expect(screen.getAllByText(/Predicted runout:/i).length).toBeGreaterThan(0);
+    expect(screen.getByText("Procurement-Required Shortages")).toBeInTheDocument();
     await assertNoSevereA11yViolations(container);
 
     // Inventory & Forecast tab
@@ -96,6 +98,67 @@ describe("MedSupply Dashboard UI & Accessibility", () => {
 
     await user.click(screen.getByRole("button", { name: /Reset/i }));
     expect(screen.getByText(/Normal Supply Baseline:/i)).toBeInTheDocument();
+  });
+
+  it("scopes KPIs by facility, keeps Reset visible on rejections/dismissals, and forwards overrides to AI", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          source: "deterministic-fallback",
+          aiAvailable: false,
+          model: null,
+          fallbackReason: "Key unset",
+          generatedAt: "2026-12-06T00:00:00Z",
+          focus: "executive-summary",
+          analysis: {
+            summary: "Scoped facility summary with rejected transfer and extra delay.",
+            keyDrivers: ["Extended supplier lead time applied."],
+            recommendedActions: ["Initiate external procurement."],
+            riskNote: "Simulated data only.",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(<MedSupplyShell initialSnapshot={initialSnapshot} />);
+
+    // Filter to City General Hospital -> Facilities Connected KPI updates to 1 & Reset becomes visible
+    await user.selectOptions(screen.getByLabelText("Filter by facility"), "fac-city-general");
+    expect(screen.getByText("Scoped to selected facility")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Reset/i })).toBeInTheDocument();
+
+    // Reset restores All Connected Facilities
+    await user.click(screen.getByRole("button", { name: /Reset/i }));
+    expect(screen.getByText("Regional hospital & clinic network")).toBeInTheDocument();
+
+    // Reject a transfer -> Reset remains visible and Procurement-Required Shortages increases
+    const rejectBtns = screen.getAllByRole("button", { name: /Reject simulated transfer/i });
+    await user.click(rejectBtns[0]);
+    expect(screen.getByRole("button", { name: /Reset/i })).toBeInTheDocument();
+
+    // Verify AI endpoint receives rejectedTransferIds and leadTimeExtraDays
+    await user.click(screen.getByRole("button", { name: /Generate Explanation/i }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(sentBody.rejectedTransferIds).toHaveLength(1);
+    expect(sentBody.leadTimeExtraDays).toBe(0);
+
+    // Dismissing a procurement order also keeps Reset visible after resetting first
+    await user.click(screen.getByRole("button", { name: /Reset/i }));
+    await user.click(screen.getByRole("button", { name: /Procurement/i }));
+    const dismissBtns = screen.getAllByRole("button", {
+      name: /Simulate dismissing procurement order/i,
+    });
+    await user.click(dismissBtns[0]);
+    expect(screen.getByRole("button", { name: /Reset/i })).toBeInTheDocument();
+
+    // Reset returns to clean Normal Supply Baseline with no Reset button
+    await user.click(screen.getByRole("button", { name: /Reset/i }));
+    expect(screen.queryByRole("button", { name: /Reset/i })).not.toBeInTheDocument();
   });
 
   it("invokes AI Decision Centre and displays live badge or error message", async () => {

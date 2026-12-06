@@ -88,6 +88,26 @@ describe("POST /api/ai/analyze & Rate Limiter", () => {
     expect(body.analysis.summary).toBeTruthy();
   });
 
+  it("incorporates leadTimeExtraDays and rejectedTransferIds into AI snapshot analysis", async () => {
+    const req = new NextRequest("http://localhost:3000/api/ai/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-forwarded-for": "10.0.0.10" },
+      body: JSON.stringify({
+        scenarioId: "normal",
+        focus: "procurement",
+        leadTimeExtraDays: 8,
+        rejectedTransferIds: ["TRF-MED-001-CGH-CHCN", "TRF-MED-002-CGH-DMCS"],
+      }),
+    });
+    const res = await postAiAnalyze(req);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.source).toBe("deterministic-fallback");
+    // With +8d leadTimeExtraDays, Paracetamol (5d + 8d = 13d) / Cefixime (9d + 8d = 17d) reflect extended lead time
+    expect(body.analysis.keyDrivers.join(" ")).toMatch(/17 days|18 days|19 days/);
+  });
+
   it("rejects malformed JSON and invalid schemas with 400", async () => {
     const badJson = new NextRequest("http://localhost:3000/api/ai/analyze", {
       method: "POST",

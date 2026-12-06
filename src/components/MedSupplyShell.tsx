@@ -78,7 +78,9 @@ export function MedSupplyShell({
         }
         onResetSimulation={resetSimulation}
         approvedTransfersCount={simState.approvedTransferIds.length}
+        rejectedTransfersCount={simState.rejectedTransferIds.length}
         acceptedProcurementsCount={simState.acceptedProcurementIds.length}
+        dismissedProcurementsCount={simState.dismissedProcurementIds.length}
         referenceDate={snapshot.referenceDate}
       />
 
@@ -102,6 +104,7 @@ export function MedSupplyShell({
             snapshot={snapshot}
             selectedFacilityId={simState.selectedFacilityId}
             demandMultiplier={simState.demandMultiplier}
+            leadTimeExtraDays={simState.leadTimeExtraDays}
             approvedTransferIds={simState.approvedTransferIds}
             rejectedTransferIds={simState.rejectedTransferIds}
             onApproveTransfer={(id) => toggleTransfer(id, "approve")}
@@ -123,6 +126,7 @@ export function MedSupplyShell({
             selectedFacilityId={simState.selectedFacilityId}
             scenarioId={simState.scenarioId}
             demandMultiplier={simState.demandMultiplier}
+            leadTimeExtraDays={simState.leadTimeExtraDays}
             approvedTransferIds={simState.approvedTransferIds}
             rejectedTransferIds={simState.rejectedTransferIds}
             onApproveTransfer={(id) => toggleTransfer(id, "approve")}

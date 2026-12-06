@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { RefreshCw, Sparkles } from "lucide-react";
 import { AiStatusBadge } from "@/components/shared/AiStatusBadge";
+import { requestAiAnalysis } from "@/lib/services/aiClient";
 import type { AiAnalysisResult } from "@/lib/services/gemini";
 import type { AiAnalyzeRequest } from "@/lib/validation/schemas";
 import type { DeterministicDecisionSummary, ScenarioId } from "@/types/supply";
@@ -11,7 +12,9 @@ interface AiDecisionCardProps {
   scenarioId: ScenarioId;
   facilityId: string;
   demandMultiplier: number;
+  leadTimeExtraDays?: number;
   approvedTransferIds: string[];
+  rejectedTransferIds?: string[];
   deterministicSummary: DeterministicDecisionSummary;
 }
 
@@ -31,7 +34,9 @@ export function AiDecisionCard({
   scenarioId,
   facilityId,
   demandMultiplier,
+  leadTimeExtraDays = 0,
   approvedTransferIds,
+  rejectedTransferIds = [],
   deterministicSummary,
 }: AiDecisionCardProps) {
   const [focus, setFocus] = useState<AiAnalyzeRequest["focus"]>("executive-summary");
@@ -42,29 +47,21 @@ export function AiDecisionCard({
   async function handleAnalyze(selectedFocus: AiAnalyzeRequest["focus"] = focus) {
     setLoading(true);
     setError(null);
-    try {
-      const response = await fetch("/api/ai/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          scenarioId,
-          focus: selectedFocus,
-          facilityId: facilityId === "all" ? undefined : facilityId,
-          demandMultiplier,
-          approvedTransferIds,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setError(data.error ?? "Unable to generate analysis.");
-        return;
-      }
-      setResult(data as AiAnalysisResult);
-    } catch {
-      setError("Network error while requesting AI analysis.");
-    } finally {
-      setLoading(false);
+    const outcome = await requestAiAnalysis({
+      scenarioId,
+      focus: selectedFocus,
+      facilityId: facilityId === "all" ? undefined : facilityId,
+      demandMultiplier,
+      leadTimeExtraDays,
+      approvedTransferIds,
+      rejectedTransferIds,
+    });
+    if (!outcome.ok) {
+      setError(outcome.error);
+    } else {
+      setResult(outcome.data);
     }
+    setLoading(false);
   }
 
   const activeAnalysis = result?.analysis;

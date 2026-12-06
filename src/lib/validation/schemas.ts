@@ -27,7 +27,9 @@ export const AiAnalyzeRequestSchema = z.object({
   medicineId: z.string().max(64).optional(),
   proposalId: z.string().max(80).optional(),
   demandMultiplier: z.number().min(0.2).max(5).optional(),
+  leadTimeExtraDays: z.number().int().min(0).max(30).optional(),
   approvedTransferIds: z.array(z.string().max(80)).max(30).optional(),
+  rejectedTransferIds: z.array(z.string().max(80)).max(30).optional(),
 });
 
 export const AiStructuredResponseSchema = z.object({

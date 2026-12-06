@@ -9,11 +9,13 @@ import type { DashboardKPIs } from "@/types/supply";
 export function SupplyImpactPanel({
   kpis,
   stockoutsMitigatedCount,
+  procurementOnlyShortageCount,
   totalWastageUnitsPreventable,
   onNavigate,
 }: {
   kpis: DashboardKPIs;
   stockoutsMitigatedCount: number;
+  procurementOnlyShortageCount: number;
   totalWastageUnitsPreventable: number;
   onNavigate: (tab: ActiveTab) => void;
 }) {
@@ -34,9 +36,20 @@ export function SupplyImpactPanel({
 
       <dl className="mt-4 space-y-2.5 text-xs">
         <div className="rounded-lg border border-[#1a2b4c] bg-[#081022] p-3">
-          <dt className="text-slate-400">Urgent Shortages Mitigated</dt>
+          <dt className="text-slate-400">Transfer-Mitigated Shortages</dt>
           <dd className="mt-1 text-lg font-bold text-emerald-300 tabular-nums">
             {stockoutsMitigatedCount} facility line(s)
+          </dd>
+        </div>
+        <div className="rounded-lg border border-[#1a2b4c] bg-[#081022] p-3">
+          <dt className="text-slate-400">Procurement-Required Shortages</dt>
+          <dd className="mt-1">
+            <span className="block text-lg font-bold text-red-300 tabular-nums">
+              {procurementOnlyShortageCount} critical/high line(s)
+            </span>
+            <span className="mt-0.5 block text-[11px] text-slate-400">
+              Unresolved by eligible transfers
+            </span>
           </dd>
         </div>
         <div className="rounded-lg border border-[#1a2b4c] bg-[#081022] p-3">

@@ -35,7 +35,9 @@ interface HeaderBarProps {
   onLeadTimeExtraDaysChange: (days: number) => void;
   onResetSimulation: () => void;
   approvedTransfersCount: number;
+  rejectedTransfersCount?: number;
   acceptedProcurementsCount: number;
+  dismissedProcurementsCount?: number;
   referenceDate: string;
 }
 
@@ -61,15 +63,20 @@ export function HeaderBar({
   onLeadTimeExtraDaysChange,
   onResetSimulation,
   approvedTransfersCount,
+  rejectedTransfersCount = 0,
   acceptedProcurementsCount,
+  dismissedProcurementsCount = 0,
   referenceDate,
 }: HeaderBarProps) {
   const hasCustomChanges =
+    selectedFacilityId !== "all" ||
     scenarioId !== "normal" ||
     demandMultiplier !== 1 ||
     leadTimeExtraDays !== 0 ||
     approvedTransfersCount > 0 ||
-    acceptedProcurementsCount > 0;
+    rejectedTransfersCount > 0 ||
+    acceptedProcurementsCount > 0 ||
+    dismissedProcurementsCount > 0;
 
   return (
     <header className="border-b border-[#1e3156] bg-[#081022]/95 backdrop-blur-md">

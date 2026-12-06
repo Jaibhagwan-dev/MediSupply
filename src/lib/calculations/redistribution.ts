@@ -28,6 +28,25 @@ const DEFAULT_OPTIONS: Required<RedistributionOptions> = {
   minTransferQuantity: 5,
 };
 
+interface TransferRoute {
+  medicine: Medicine;
+  sourceFacility: Facility;
+  destFacility: Facility;
+  donor: StockoutAssessment;
+  recipient: StockoutAssessment;
+}
+
+interface BatchAllocation {
+  allocatedQty: number;
+  batchIdsUsed: string[];
+  earliestBatchExpiry: string;
+  transitLeadTimeDays: number;
+  initialShortfall: number;
+  initialHeadroom: number;
+  fitsBeforeDeadline: boolean;
+  wastagePreventedUnits: number;
+}
+
 /**
  * Calculates recipient shortfall covering the planning window plus urgent bridge
  * demand before confirmed incoming deliveries arrive.
@@ -116,6 +135,240 @@ function allocateFefoBatches(
 }
 
 /**
+ * Constructs a scored, constraint-documented transfer proposal from verified allocations.
+ */
+function buildProposalRecord(
+  route: TransferRoute,
+  allocation: BatchAllocation,
+  opts: Required<RedistributionOptions>,
+): RedistributionProposal {
+  const { medicine, sourceFacility, destFacility, donor, recipient } = route;
+  const {
+    allocatedQty,
+    batchIdsUsed,
+    earliestBatchExpiry,
+    transitLeadTimeDays,
+    initialShortfall,
+    initialHeadroom,
+    fitsBeforeDeadline,
+    wastagePreventedUnits,
+  } = allocation;
+
+  const donorStockAfter = Math.round((donor.netAvailableStock - allocatedQty) * 100) / 100;
+  const donorDaysAfter = calculateDaysRemaining(donorStockAfter, donor.averageDailyConsumption);
+  const recipientStockAfter =
+    Math.round((recipient.netAvailableStock + allocatedQty) * 100) / 100;
+  const recipientDaysAfter = calculateDaysRemaining(
+    recipientStockAfter,
+    recipient.averageDailyConsumption,
+  );
+  const recipientRiskAfter = classifyStockoutRisk(recipientStockAfter, recipientDaysAfter);
+  const estimatedValueSavedUsd = Math.round(allocatedQty * medicine.unitCostUsd * 100) / 100;
+
+  const priority: RedistributionProposal["priority"] =
+    recipient.riskLevel === "critical"
+      ? "critical"
+      : recipient.riskLevel === "high"
+        ? "high"
+        : "moderate";
+
+  const priorityWeight = priority === "critical" ? 1000 : priority === "high" ? 500 : 200;
+  const score = Math.round(
+    priorityWeight +
+      wastagePreventedUnits * 0.5 +
+      ((recipientDaysAfter ?? 30) - (recipient.daysRemaining ?? 0)) * 10 -
+      transitLeadTimeDays * 15,
+  );
+
+  const wastageClause =
+    wastagePreventedUnits > 0
+      ? ` Also prevents ~${wastagePreventedUnits} ${medicine.unit} of potential donor expiry wastage.`
+      : "";
+
+  return {
+    id: `TRF-${medicine.id}-${sourceFacility.shortName}-${destFacility.shortName}`,
+    medicineId: medicine.id,
+    medicineName: medicine.name,
+    category: medicine.category,
+    unit: medicine.unit,
+    sourceFacilityId: sourceFacility.id,
+    sourceFacilityName: sourceFacility.name,
+    destinationFacilityId: destFacility.id,
+    destinationFacilityName: destFacility.name,
+    recommendedQuantity: allocatedQty,
+    transitLeadTimeDays,
+    estimatedArrivalDate: addDaysIso(opts.referenceDate, transitLeadTimeDays),
+    donorStockBefore: donor.netAvailableStock,
+    donorStockAfter,
+    donorSafetyStock: donor.safetyStock,
+    donorDaysBefore: donor.daysRemaining,
+    donorDaysAfter,
+    recipientStockBefore: recipient.netAvailableStock,
+    recipientStockAfter,
+    recipientDaysBefore: recipient.daysRemaining,
+    recipientDaysAfter,
+    recipientRiskBefore: recipient.riskLevel,
+    recipientRiskAfter,
+    wastagePreventedUnits,
+    estimatedValueSavedUsd,
+    batchIdsUsed,
+    earliestBatchExpiry,
+    priority,
+    score,
+    checks: [
+      {
+        name: "Donor Safety Stock",
+        passed: donorStockAfter >= donor.safetyStock,
+        detail: `${sourceFacility.shortName} retains ${donorStockAfter} ${medicine.unit} (safety floor: ${donor.safetyStock}).`,
+      },
+      {
+        name: "Recipient Demand Need",
+        passed: initialShortfall > 0,
+        detail: `${destFacility.shortName} needs ${initialShortfall} ${medicine.unit} for ${opts.targetCoverageDays}-day coverage.`,
+      },
+      {
+        name: "Recipient Storage Capacity",
+        passed: allocatedQty <= initialHeadroom,
+        detail: `${allocatedQty} ${medicine.unit} fits within ${initialHeadroom} ${medicine.unit} available capacity.`,
+      },
+      {
+        name: "Transit vs Stockout Window",
+        passed: fitsBeforeDeadline,
+        detail: `${transitLeadTimeDays}-day transit vs ${recipient.daysRemaining ?? "N/A"} days remaining at ${destFacility.shortName}.`,
+      },
+      {
+        name: "FEFO Batch Expiry",
+        passed: true,
+        detail: `Uses FEFO batch(es) ${batchIdsUsed.join(", ")} (earliest expiry ${earliestBatchExpiry}), excluding any expired stock.`,
+      },
+    ],
+    explanation:
+      `Transfer ${allocatedQty} ${medicine.unit} of ${medicine.name} from ${sourceFacility.name} to ${destFacility.name} (${transitLeadTimeDays}-day transit). ` +
+      `${destFacility.shortName} runway improves from ${recipient.daysRemaining ?? "N/A"}d (${recipient.riskLevel}) to ${recipientDaysAfter ?? "N/A"}d (${recipientRiskAfter}), ` +
+      `while ${sourceFacility.shortName} stays safely above its ${donor.safetyStock} ${medicine.unit} safety stock (${donorDaysAfter ?? "N/A"}d remaining).${wastageClause}`,
+  };
+}
+
+/**
+ * Generates feasible transfer proposals for a single medicine across connected facilities.
+ */
+function findProposalsForMedicine(
+  medicine: Medicine,
+  medAssessments: StockoutAssessment[],
+  facilityMap: Map<string, Facility>,
+  expiryMap: Map<string, number>,
+  batchesByPair: Map<string, BatchRecord[]>,
+  opts: Required<RedistributionOptions>,
+): RedistributionProposal[] {
+  const recipients = medAssessments
+    .filter((a) =>
+      a.daysRemaining !== null
+        ? a.riskLevel !== "healthy" || a.daysRemaining < opts.targetCoverageDays
+        : a.riskLevel !== "healthy" || a.netAvailableStock < a.safetyStock,
+    )
+    .sort((a, b) => (a.daysRemaining ?? 999) - (b.daysRemaining ?? 999));
+
+  if (recipients.length === 0) return [];
+
+  const donorSurpluses = new Map<string, number>();
+  for (const item of medAssessments) {
+    const retainFloor =
+      item.safetyStock + Math.ceil(item.averageDailyConsumption * opts.donorSafetyDays);
+    donorSurpluses.set(item.facilityId, Math.max(0, Math.floor(item.netAvailableStock - retainFloor)));
+  }
+
+  const usedBatchQuantities = new Map<string, number>();
+  const proposals: RedistributionProposal[] = [];
+
+  for (const recipient of recipients) {
+    const initialShortfall = computeRecipientShortfall(recipient, opts.targetCoverageDays);
+    const initialHeadroom = Math.max(0, recipient.maxStorageCapacity - recipient.usableStock);
+    let remainingNeed = initialShortfall;
+    let remainingHeadroom = initialHeadroom;
+
+    if (remainingNeed < opts.minTransferQuantity || remainingHeadroom < opts.minTransferQuantity) {
+      continue;
+    }
+
+    const candidateDonors = medAssessments
+      .filter(
+        (d) =>
+          d.facilityId !== recipient.facilityId &&
+          (donorSurpluses.get(d.facilityId) ?? 0) >= opts.minTransferQuantity,
+      )
+      .sort((a, b) => {
+        const aWaste = expiryMap.get(`${a.facilityId}::${medicine.id}`) ?? 0;
+        const bWaste = expiryMap.get(`${b.facilityId}::${medicine.id}`) ?? 0;
+        if (bWaste !== aWaste) return bWaste - aWaste;
+        return (donorSurpluses.get(b.facilityId) ?? 0) - (donorSurpluses.get(a.facilityId) ?? 0);
+      });
+
+    for (const donor of candidateDonors) {
+      if (remainingNeed < opts.minTransferQuantity || remainingHeadroom < opts.minTransferQuantity) {
+        break;
+      }
+
+      const sourceFacility = facilityMap.get(donor.facilityId);
+      const destFacility = facilityMap.get(recipient.facilityId);
+      if (!sourceFacility || !destFacility) continue;
+
+      const baseTransit = sourceFacility.transitLeadTimeDays[destFacility.id];
+      if (baseTransit === undefined || baseTransit <= 0) continue;
+
+      const transitLeadTimeDays = baseTransit + opts.transferLeadTimeExtraDays;
+      const fitsBeforeDeadline =
+        recipient.daysRemaining === null || transitLeadTimeDays <= recipient.daysRemaining + 1;
+      if (!fitsBeforeDeadline) continue;
+
+      const donorSurplus = donorSurpluses.get(donor.facilityId) ?? 0;
+      const maxTransfer = Math.min(donorSurplus, remainingNeed, remainingHeadroom);
+      if (maxTransfer < opts.minTransferQuantity) continue;
+
+      const donorBatches = batchesByPair.get(`${donor.facilityId}::${medicine.id}`) ?? [];
+      const { allocatedQty, batchIdsUsed, earliestBatchExpiry } = allocateFefoBatches(
+        donorBatches,
+        usedBatchQuantities,
+        maxTransfer,
+        transitLeadTimeDays,
+        opts.minShelfLifeAfterArrivalDays,
+        recipient.averageDailyConsumption,
+        opts.referenceDate,
+      );
+
+      if (allocatedQty < opts.minTransferQuantity || earliestBatchExpiry === null) continue;
+
+      donorSurpluses.set(donor.facilityId, donorSurplus - allocatedQty);
+      remainingNeed -= allocatedQty;
+      remainingHeadroom -= allocatedQty;
+
+      const wastagePreventedUnits = Math.min(
+        allocatedQty,
+        expiryMap.get(`${donor.facilityId}::${medicine.id}`) ?? 0,
+      );
+
+      proposals.push(
+        buildProposalRecord(
+          { medicine, sourceFacility, destFacility, donor, recipient },
+          {
+            allocatedQty,
+            batchIdsUsed,
+            earliestBatchExpiry,
+            transitLeadTimeDays,
+            initialShortfall,
+            initialHeadroom,
+            fitsBeforeDeadline,
+            wastagePreventedUnits,
+          },
+          opts,
+        ),
+      );
+    }
+  }
+
+  return proposals;
+}
+
+/**
  * Generates deterministic, constraint-verified inter-facility redistribution proposals.
  * Verifies donor safety stock, donor demand buffer, recipient demand, storage capacity,
  * transit lead time, and FEFO batch expiry constraints.
@@ -153,191 +406,19 @@ export function generateRedistributionProposals(params: {
   }
 
   const proposals: RedistributionProposal[] = [];
-
   for (const medicine of medicines) {
     const medAssessments = assessmentsByMedicine.get(medicine.id);
     if (!medAssessments || medAssessments.length < 2) continue;
-
-    const recipients = medAssessments
-      .filter((a) =>
-        a.daysRemaining !== null
-          ? a.riskLevel !== "healthy" || a.daysRemaining < opts.targetCoverageDays
-          : a.riskLevel !== "healthy" || a.netAvailableStock < a.safetyStock,
-      )
-      .sort((a, b) => (a.daysRemaining ?? 999) - (b.daysRemaining ?? 999));
-
-    if (recipients.length === 0) continue;
-
-    const donorSurpluses = new Map<string, number>();
-    for (const item of medAssessments) {
-      const retainFloor =
-        item.safetyStock + Math.ceil(item.averageDailyConsumption * opts.donorSafetyDays);
-      donorSurpluses.set(item.facilityId, Math.max(0, Math.floor(item.netAvailableStock - retainFloor)));
-    }
-
-    const usedBatchQuantities = new Map<string, number>();
-
-    for (const recipient of recipients) {
-      const initialShortfall = computeRecipientShortfall(recipient, opts.targetCoverageDays);
-      const initialHeadroom = Math.max(0, recipient.maxStorageCapacity - recipient.usableStock);
-      let remainingNeed = initialShortfall;
-      let remainingHeadroom = initialHeadroom;
-
-      if (remainingNeed < opts.minTransferQuantity || remainingHeadroom < opts.minTransferQuantity) {
-        continue;
-      }
-
-      const candidateDonors = medAssessments
-        .filter(
-          (d) =>
-            d.facilityId !== recipient.facilityId &&
-            (donorSurpluses.get(d.facilityId) ?? 0) >= opts.minTransferQuantity,
-        )
-        .sort((a, b) => {
-          const aWaste = expiryMap.get(`${a.facilityId}::${medicine.id}`) ?? 0;
-          const bWaste = expiryMap.get(`${b.facilityId}::${medicine.id}`) ?? 0;
-          if (bWaste !== aWaste) return bWaste - aWaste;
-          return (donorSurpluses.get(b.facilityId) ?? 0) - (donorSurpluses.get(a.facilityId) ?? 0);
-        });
-
-      for (const donor of candidateDonors) {
-        if (remainingNeed < opts.minTransferQuantity || remainingHeadroom < opts.minTransferQuantity) {
-          break;
-        }
-
-        const sourceFacility = facilityMap.get(donor.facilityId);
-        const destFacility = facilityMap.get(recipient.facilityId);
-        if (!sourceFacility || !destFacility) continue;
-
-        const baseTransit = sourceFacility.transitLeadTimeDays[destFacility.id];
-        if (baseTransit === undefined || baseTransit <= 0) continue;
-
-        const transitLeadTimeDays = baseTransit + opts.transferLeadTimeExtraDays;
-        const fitsBeforeDeadline =
-          recipient.daysRemaining === null || transitLeadTimeDays <= recipient.daysRemaining + 1;
-        if (!fitsBeforeDeadline) continue;
-
-        const donorSurplus = donorSurpluses.get(donor.facilityId) ?? 0;
-        const maxTransfer = Math.min(donorSurplus, remainingNeed, remainingHeadroom);
-        if (maxTransfer < opts.minTransferQuantity) continue;
-
-        const donorBatches = batchesByPair.get(`${donor.facilityId}::${medicine.id}`) ?? [];
-        const { allocatedQty, batchIdsUsed, earliestBatchExpiry } = allocateFefoBatches(
-          donorBatches,
-          usedBatchQuantities,
-          maxTransfer,
-          transitLeadTimeDays,
-          opts.minShelfLifeAfterArrivalDays,
-          recipient.averageDailyConsumption,
-          opts.referenceDate,
-        );
-
-        if (allocatedQty < opts.minTransferQuantity || earliestBatchExpiry === null) continue;
-
-        donorSurpluses.set(donor.facilityId, donorSurplus - allocatedQty);
-        remainingNeed -= allocatedQty;
-        remainingHeadroom -= allocatedQty;
-
-        const donorStockAfter = Math.round((donor.netAvailableStock - allocatedQty) * 100) / 100;
-        const donorDaysAfter = calculateDaysRemaining(donorStockAfter, donor.averageDailyConsumption);
-        const recipientStockAfter =
-          Math.round((recipient.netAvailableStock + allocatedQty) * 100) / 100;
-        const recipientDaysAfter = calculateDaysRemaining(
-          recipientStockAfter,
-          recipient.averageDailyConsumption,
-        );
-        const recipientRiskAfter = classifyStockoutRisk(recipientStockAfter, recipientDaysAfter);
-
-        const wastagePreventedUnits = Math.min(
-          allocatedQty,
-          expiryMap.get(`${donor.facilityId}::${medicine.id}`) ?? 0,
-        );
-        const estimatedValueSavedUsd = Math.round(allocatedQty * medicine.unitCostUsd * 100) / 100;
-
-        const priority: RedistributionProposal["priority"] =
-          recipient.riskLevel === "critical"
-            ? "critical"
-            : recipient.riskLevel === "high"
-              ? "high"
-              : "moderate";
-
-        const priorityWeight = priority === "critical" ? 1000 : priority === "high" ? 500 : 200;
-        const score = Math.round(
-          priorityWeight +
-            wastagePreventedUnits * 0.5 +
-            ((recipientDaysAfter ?? 30) - (recipient.daysRemaining ?? 0)) * 10 -
-            transitLeadTimeDays * 15,
-        );
-
-        const wastageClause =
-          wastagePreventedUnits > 0
-            ? ` Also prevents ~${wastagePreventedUnits} ${medicine.unit} of potential donor expiry wastage.`
-            : "";
-
-        proposals.push({
-          id: `TRF-${medicine.id}-${sourceFacility.shortName}-${destFacility.shortName}`,
-          medicineId: medicine.id,
-          medicineName: medicine.name,
-          category: medicine.category,
-          unit: medicine.unit,
-          sourceFacilityId: sourceFacility.id,
-          sourceFacilityName: sourceFacility.name,
-          destinationFacilityId: destFacility.id,
-          destinationFacilityName: destFacility.name,
-          recommendedQuantity: allocatedQty,
-          transitLeadTimeDays,
-          estimatedArrivalDate: addDaysIso(opts.referenceDate, transitLeadTimeDays),
-          donorStockBefore: donor.netAvailableStock,
-          donorStockAfter,
-          donorSafetyStock: donor.safetyStock,
-          donorDaysBefore: donor.daysRemaining,
-          donorDaysAfter,
-          recipientStockBefore: recipient.netAvailableStock,
-          recipientStockAfter,
-          recipientDaysBefore: recipient.daysRemaining,
-          recipientDaysAfter,
-          recipientRiskBefore: recipient.riskLevel,
-          recipientRiskAfter,
-          wastagePreventedUnits,
-          estimatedValueSavedUsd,
-          batchIdsUsed,
-          earliestBatchExpiry,
-          priority,
-          score,
-          checks: [
-            {
-              name: "Donor Safety Stock",
-              passed: donorStockAfter >= donor.safetyStock,
-              detail: `${sourceFacility.shortName} retains ${donorStockAfter} ${medicine.unit} (safety floor: ${donor.safetyStock}).`,
-            },
-            {
-              name: "Recipient Demand Need",
-              passed: initialShortfall > 0,
-              detail: `${destFacility.shortName} needs ${initialShortfall} ${medicine.unit} for ${opts.targetCoverageDays}-day coverage.`,
-            },
-            {
-              name: "Recipient Storage Capacity",
-              passed: allocatedQty <= initialHeadroom,
-              detail: `${allocatedQty} ${medicine.unit} fits within ${initialHeadroom} ${medicine.unit} available capacity.`,
-            },
-            {
-              name: "Transit vs Stockout Window",
-              passed: fitsBeforeDeadline,
-              detail: `${transitLeadTimeDays}-day transit vs ${recipient.daysRemaining ?? "N/A"} days remaining at ${destFacility.shortName}.`,
-            },
-            {
-              name: "FEFO Batch Expiry",
-              passed: true,
-              detail: `Uses FEFO batch(es) ${batchIdsUsed.join(", ")} (earliest expiry ${earliestBatchExpiry}), excluding any expired stock.`,
-            },
-          ],
-          explanation:
-            `Transfer ${allocatedQty} ${medicine.unit} of ${medicine.name} from ${sourceFacility.name} to ${destFacility.name} (${transitLeadTimeDays}-day transit). ` +
-            `${destFacility.shortName} runway improves from ${recipient.daysRemaining ?? "N/A"}d (${recipient.riskLevel}) to ${recipientDaysAfter ?? "N/A"}d (${recipientRiskAfter}), ` +
-            `while ${sourceFacility.shortName} stays safely above its ${donor.safetyStock} ${medicine.unit} safety stock (${donorDaysAfter ?? "N/A"}d remaining).${wastageClause}`,
-        });
-      }
-    }
+    proposals.push(
+      ...findProposalsForMedicine(
+        medicine,
+        medAssessments,
+        facilityMap,
+        expiryMap,
+        batchesByPair,
+        opts,
+      ),
+    );
   }
 
   proposals.sort((a, b) => b.score - a.score);

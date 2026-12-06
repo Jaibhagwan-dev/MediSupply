@@ -45,7 +45,3 @@ export const SIMULATED_FACILITIES: Facility[] = [
     },
   },
 ];
-
-export const FACILITY_BY_ID: Record<string, Facility> = Object.fromEntries(
-  SIMULATED_FACILITIES.map((facility) => [facility.id, facility]),
-);

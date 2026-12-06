@@ -102,7 +102,3 @@ export const SIMULATED_MEDICINES: Medicine[] = [
     coldChainRequired: false,
   },
 ];
-
-export const MEDICINE_BY_ID: Record<string, Medicine> = Object.fromEntries(
-  SIMULATED_MEDICINES.map((medicine) => [medicine.id, medicine]),
-);

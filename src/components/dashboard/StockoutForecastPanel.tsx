@@ -168,6 +168,14 @@ export function StockoutForecastPanel({
                   <span className="font-semibold text-white">{item.medicineName}</span>
                   <span className="mx-1.5 text-slate-500">·</span>
                   <span className="text-slate-300">{item.facilityName}</span>
+                  {item.predictedStockoutDate && (
+                    <span className="block text-[11px] text-slate-400">
+                      Predicted runout:{" "}
+                      <time dateTime={item.predictedStockoutDate} className="font-mono text-amber-200">
+                        {item.predictedStockoutDate}
+                      </time>
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-slate-300 tabular-nums">
